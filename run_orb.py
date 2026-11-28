@@ -15,6 +15,12 @@ THE TEST PLAN -- fixed before any real-data result was seen
 4. Variants at 5 bps: 15-min range, long-only, no leverage (1x), both, $5k start.
 5. Short side during market rebounds (Byun & Jeon warning).
 PASS bar: out-of-sample, at 5 bps slippage, Sharpe > SPY's AND positive alpha.
+
+Added after the smoke run (a fill-model fix, not a strategy change): the
+entry minute is ambiguous on 1-minute bars, so every variant is reported
+under two rules that bracket the truth -- [worst] stopped if the entry
+minute touches the stop; [close] only if it closes past it -- and a tick
+sample measures which bound reality sits nearer to.
 """
 from __future__ import annotations
 
@@ -27,7 +33,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from orb import fetch
+from orb import fetch, ticks
 from orb.orb import (Config, daily_features, opening_ranges, select_candidates,
                      simulate_candidates, portfolio, stats, trade_stats)
 
@@ -36,6 +42,7 @@ OOS_START = "2024-01-01"
 REBOUNDS = [("2020-03-23", "2020-08-31"), ("2022-10-13", "2023-07-31")]
 SLIPS_5 = [0, 2, 5, 10]
 SLIPS_15 = [0, 5]
+RULES = ["worst", "close"]
 
 
 def window():
@@ -104,14 +111,18 @@ def main():
         for m, slips in ((5, SLIPS_5), (15, SLIPS_15)):
             cm = cands[m][cands[m]["date"].dt.strftime("%Y-%m") == mo]
             for s in slips:
-                t = simulate_candidates(cm, mb, replace(base, or_minutes=m, slippage_bps=s))
-                trades.setdefault((m, s), []).append(t)
+                for rule in RULES:
+                    t = simulate_candidates(cm, mb, replace(base, or_minutes=m, slippage_bps=s,
+                                                            entry_bar=rule))
+                    trades.setdefault((m, s, rule), []).append(t)
     trades = {k: pd.concat(v, ignore_index=True) if v else pd.DataFrame() for k, v in trades.items()}
 
     # ---- 5. variants
-    def run(name, m, s, lo, hi, **kw):
-        cfg = replace(base, or_minutes=m, slippage_bps=s, **{k: v for k, v in kw.items() if k != "equity"})
-        t = trades[(m, s)]
+    def run(name, m, s, lo, hi, rule, **kw):
+        cfg = replace(base, or_minutes=m, slippage_bps=s, entry_bar=rule,
+                      **{k: v for k, v in kw.items() if k != "equity"})
+        name = f"{name} [{rule}]"
+        t = trades[(m, s, rule)]
         t = t[(t["date"] >= pd.Timestamp(lo)) & (t["date"] <= pd.Timestamp(hi))] if not t.empty else t
         days = [d for d in sessions if pd.Timestamp(lo) <= d <= pd.Timestamp(hi)]
         r = portfolio(t, days, cfg, kw.get("equity", 25_000.0))
@@ -124,26 +135,38 @@ def main():
         windows = [("SMOKE", start.isoformat(), end.isoformat())]
     rows = []
     lo0, hi0 = windows[0][1], windows[0][2]
-    rows.append(run("1_reproduce_paper (5m L/S 4x, IBKR comm, 0 slip)", 5, 0, lo0, hi0,
-                    commission_per_share=0.0035)[0])
-    keep = {}
+    for rule in RULES:
+        rows.append(run("1_reproduce_paper (5m L/S 4x, IBKR comm, 0 slip)", 5, 0, lo0, hi0, rule,
+                        commission_per_share=0.0035)[0])
     for tag, lo, hi in windows:
-        for s in SLIPS_5:
-            row, r = run(f"{tag} 5m L/S 4x slip={s}bp", 5, s, lo, hi)
-            rows.append(row); keep[(tag, s)] = r
-        for s in SLIPS_15:
-            rows.append(run(f"{tag} 15m L/S 4x slip={s}bp", 15, s, lo, hi)[0])
-        rows.append(run(f"{tag} 5m LONG-ONLY 4x slip=5bp", 5, 5, lo, hi, allow_short=False)[0])
-        rows.append(run(f"{tag} 5m L/S NO-LEVERAGE slip=5bp", 5, 5, lo, hi, max_leverage=1.0)[0])
-        rows.append(run(f"{tag} 5m LONG-ONLY NO-LEVERAGE slip=5bp", 5, 5, lo, hi,
-                        allow_short=False, max_leverage=1.0)[0])
-        rows.append(run(f"{tag} 5m L/S 4x slip=5bp $5k start", 5, 5, lo, hi, equity=5_000.0)[0])
+        for rule in RULES:
+            for s in SLIPS_5:
+                rows.append(run(f"{tag} 5m L/S 4x slip={s}bp", 5, s, lo, hi, rule)[0])
+            for s in SLIPS_15:
+                rows.append(run(f"{tag} 15m L/S 4x slip={s}bp", 15, s, lo, hi, rule)[0])
+            rows.append(run(f"{tag} 5m LONG-ONLY 4x slip=5bp", 5, 5, lo, hi, rule, allow_short=False)[0])
+            rows.append(run(f"{tag} 5m L/S NO-LEVERAGE slip=5bp", 5, 5, lo, hi, rule, max_leverage=1.0)[0])
+            rows.append(run(f"{tag} 5m LONG-ONLY NO-LEVERAGE slip=5bp", 5, 5, lo, hi, rule,
+                            allow_short=False, max_leverage=1.0)[0])
+            rows.append(run(f"{tag} 5m L/S 4x slip=5bp $5k start", 5, 5, lo, hi, rule, equity=5_000.0)[0])
         bs = stats(bench[(bench.index >= lo) & (bench.index <= hi)])
         rows.append({"variant": f"{tag} SPY buy & hold", "window": f"{lo}..{hi}", **bs})
 
+    # ---- 5b. which bound is reality nearer? tick-check a sample
+    calib = []
+    tw = trades[(5, 0, "worst")]
+    for tag, lo, hi in windows:
+        part = tw[(tw["date"] >= pd.Timestamp(lo)) & (tw["date"] <= pd.Timestamp(hi))] if not tw.empty else tw
+        if part.empty:
+            continue
+        n = 40 if smoke else int(os.environ.get("ORB_TICK_SAMPLE", "300"))
+        c = ticks.calibrate(part, n)
+        calib.append({"window": tag, **c})
+        print(f"tick calibration {tag}: {c}", flush=True)
+
     # ---- 6. short side during rebounds
     rebound = []
-    t5 = trades[(5, 5)]
+    t5 = trades[(5, 5, "close")]
     if not t5.empty:
         sh = t5[t5["direction"] < 0]
         r_mult = (sh["exit"] - sh["entry"]) * sh["direction"] / sh["risk_ps"]
@@ -166,13 +189,18 @@ def main():
     for c in ("sharpe", "beta", "avg_r"):
         if c in show:
             show[c] = show[c].map(lambda x: f"{x:.2f}" if pd.notna(x) else "")
-    md = "# ORB study results\n\n" + show.to_markdown(index=False) + "\n\n## Shorts in rebounds (5bp)\n\n" \
-         + pd.DataFrame(rebound).to_markdown(index=False) + "\n"
+    md = ("# ORB study results\n\n" + show.to_markdown(index=False)
+          + "\n\n## Entry-minute ambiguity, checked against ticks (5m, 0bp)\n\n"
+          + "truly_stopped_share = of the trades [worst] stops on the entry minute, the share "
+          + "the ticks confirm really were stopped. Near 1 -> trust [worst]; near 0 -> trust [close].\n\n"
+          + pd.DataFrame(calib).to_markdown(index=False)
+          + "\n\n## Shorts in rebounds (5bp, [close])\n\n"
+          + pd.DataFrame(rebound).to_markdown(index=False) + "\n")
     (out / "summary.md").write_text(md)
     df.to_json(out / "summary.json", orient="records", indent=1)
     for k, v in trades.items():
         if not v.empty:
-            v.to_parquet(out / f"trades_{k[0]}m_{k[1]}bp.parquet")
+            v.to_parquet(out / f"trades_{k[0]}m_{k[1]}bp_{k[2]}.parquet")
     print(md, flush=True)
 
 

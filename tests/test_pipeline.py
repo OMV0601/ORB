@@ -69,6 +69,8 @@ def test_smoke_pipeline(tmp_path, monkeypatch):
     monkeypatch.setattr(fetch, "opening_bars", fake_opening)
     monkeypatch.setattr(fetch, "session_bars", fake_session)
     monkeypatch.setattr(fetch, "load_month", fake_load_month)
+    from orb import ticks
+    monkeypatch.setattr(ticks, "minute_trades", lambda sym, day, minute: [49.0, 51.0, 50.9])
     run_orb.main()
     md = (tmp_path / "results" / "summary.md").read_text()
     assert "1_reproduce_paper" in md and "SPY buy & hold" in md

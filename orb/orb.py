@@ -38,6 +38,12 @@ class Config:
     max_leverage: float = 4.0
     allow_short: bool = True
     slippage_bps: float = 0.0      # per side, applied to every fill
+    # The entry minute is ambiguous: its low (for a long) may have come BEFORE
+    # price broke the level, i.e. before we were even in the trade.
+    #   "worst": stopped if the entry minute's range touches the stop at all
+    #   "close": stopped on the entry minute only if it CLOSES beyond the stop
+    # The truth is in between; ticks.py measures where on a sample.
+    entry_bar: str = "worst"
     commission_per_share: float = 0.0   # Alpaca: 0. Paper assumed IBKR 0.0035
     # US regulatory fees on sells (SEC section 31 + FINRA TAF). Tiny, but real.
     sec_fee_rate: float = 27.80e-6
@@ -125,6 +131,9 @@ class Trade:
     risk_ps: float = np.nan        # 1R per share
     reason: str = "no_trigger"     # no_trigger | stop | eod
     entry_minute: int = -1
+    exit_minute: int = -1
+    level: float = np.nan
+    ambiguous: bool = False        # entry minute's range touched the stop
 
 
 def simulate_trade(bars: pd.DataFrame, direction: int, level: float, atr: float,
@@ -162,11 +171,15 @@ def simulate_trade(bars: pd.DataFrame, direction: int, level: float, atr: float,
     entry = raw * (1 + slip * direction)
     stop = entry - direction * risk
     t.entry, t.stop, t.risk_ps, t.entry_minute = entry, stop, risk, int(mins[i])
+    t.level = level
 
-    # ---- entry bar: stop touched after entry?
-    if (direction > 0 and lo[i] <= stop) or (direction < 0 and h[i] >= stop):
+    # ---- entry bar: was the stop hit after we got in?
+    touched = (lo[i] <= stop) if direction > 0 else (h[i] >= stop)
+    closed_past = (c[i] <= stop) if direction > 0 else (c[i] >= stop)
+    t.ambiguous = bool(touched)
+    if (cfg.entry_bar == "worst" and touched) or (cfg.entry_bar == "close" and closed_past):
         t.exit = stop * (1 - slip * direction)
-        t.reason = "stop"
+        t.reason, t.exit_minute = "stop", int(mins[i])
         return t
     # ---- subsequent bars
     for j in range(i + 1, len(o)):
@@ -177,10 +190,10 @@ def simulate_trade(bars: pd.DataFrame, direction: int, level: float, atr: float,
         else:
             continue
         t.exit = px * (1 - slip * direction)
-        t.reason = "stop"
+        t.reason, t.exit_minute = "stop", int(mins[j])
         return t
     t.exit = c[-1] * (1 - slip * direction)
-    t.reason = "eod"
+    t.reason, t.exit_minute = "eod", int(mins[-1])
     return t
 
 
@@ -229,6 +242,8 @@ def simulate_candidates(cands: pd.DataFrame, minute_bars, cfg: Config) -> pd.Dat
         rows.append(dict(date=r.date, symbol=r.symbol, direction=t.direction,
                          entry=t.entry, exit=t.exit, risk_ps=t.risk_ps,
                          reason=t.reason, entry_minute=t.entry_minute,
+                         exit_minute=t.exit_minute, level=t.level, stop=t.stop,
+                         ambiguous=t.ambiguous,
                          rel_vol=r.rel_vol, n_all=int(na), n_long=int(nl)))
     return pd.DataFrame(rows)
 

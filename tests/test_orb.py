@@ -152,3 +152,30 @@ def test_idle_days_count_as_zero():
 def test_stats_basic():
     s = stats(pd.Series([0.01, -0.005] * 126))
     assert s["days"] == 252 and s["max_drawdown"] > 0
+
+
+def test_entry_bar_rule_close_vs_worst():
+    # Minute dips to 99.3 (below the 99.5 stop) but closes at 100.2: under
+    # "worst" that's a stop, under "close" the trade survives.
+    b = bars([(99.9, 100.3, 99.3, 100.2), (100.2, 101, 100.1, 101)])
+    w = simulate_trade(b, +1, 100.0, 5.0, Config(entry_bar="worst"))
+    c = simulate_trade(b, +1, 100.0, 5.0, Config(entry_bar="close"))
+    assert w.reason == "stop" and w.ambiguous
+    assert c.reason == "eod" and c.ambiguous and c.exit == 101
+
+
+def test_entry_bar_close_rule_still_stops_if_closed_past():
+    b = bars([(99.9, 100.3, 99.3, 99.4)])
+    c = simulate_trade(b, +1, 100.0, 5.0, Config(entry_bar="close"))
+    assert c.reason == "stop"
+
+
+def test_truly_stopped_ordering():
+    from orb.ticks import truly_stopped
+    # dip BEFORE the breakout: not stopped
+    assert truly_stopped([99.4, 99.6, 100.0, 100.3], +1, 100.0, 99.5) is False
+    # dip AFTER the breakout: stopped
+    assert truly_stopped([99.9, 100.1, 99.4], +1, 100.0, 99.5) is True
+    # short mirror
+    assert truly_stopped([100.6, 100.0, 100.6], -1, 100.0, 100.5) is True
+    assert truly_stopped([99.0, 99.2], +1, 100.0, 99.5) is None
