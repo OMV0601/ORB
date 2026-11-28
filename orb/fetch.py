@@ -125,21 +125,34 @@ def universe(cache: Path) -> list[str]:
 
 
 def daily(symbols, start: str, end: str, cache: Path) -> pd.DataFrame:
-    f = cache / "daily.parquet"
+    """Raw daily bars plus split-adjusted copies (a_open ... a_volume).
+
+    Why both: the strategy trades raw intraday prices, but a 14-day ATR or
+    average volume that spans a split mixes two units (a 10:1 split makes
+    volume look 10x higher overnight). The adjusted copy lets the features
+    be computed in one consistent unit, then converted to that day's units.
+    """
+    f = cache / "daily2.parquet"
     if f.exists():
         return pd.read_parquet(f)
-    parts = []
-    syms = list(symbols)
-    for i, ch in enumerate(_chunks(syms, 100)):
-        df = bars(ch, "1Day", start, end)
-        if not df.empty:
-            df["date"] = df["t"].dt.tz_localize(None).dt.normalize()
-            parts.append(df.drop(columns="t"))
-        if i % 10 == 0:
-            print(f"  daily: {min((i + 1) * 100, len(syms))}/{len(syms)} symbols", flush=True)
-    out = pd.concat(parts, ignore_index=True)
-    out.to_parquet(f)
-    return out
+    out = []
+    for adj in ("raw", "split"):
+        parts = []
+        syms = list(symbols)
+        for i, ch in enumerate(_chunks(syms, 100)):
+            df = bars(ch, "1Day", start, end, adjustment=adj)
+            if not df.empty:
+                df["date"] = df["t"].dt.tz_localize(None).dt.normalize()
+                parts.append(df.drop(columns="t"))
+            if i % 20 == 0:
+                print(f"  daily ({adj}): {min((i + 1) * 100, len(syms))}/{len(syms)} symbols", flush=True)
+        d = pd.concat(parts, ignore_index=True)
+        if adj == "split":
+            d = d.rename(columns={c: "a_" + c for c in ("open", "high", "low", "close", "volume")})
+        out.append(d)
+    merged = out[0].merge(out[1], on=["symbol", "date"], how="left")
+    merged.to_parquet(f)
+    return merged
 
 
 # --------------------------------------------------------------------------

@@ -94,7 +94,7 @@ def main():
     cands = {}
     for m in (5, 15):
         cfg = replace(base, or_minutes=m)
-        c = select_candidates(feat, opening_ranges(ob, cfg), cfg)
+        c = select_candidates(feat, opening_ranges(ob, cfg, feat[["symbol", "date", "vol_factor"]]), cfg)
         cands[m] = c[(c["date"] >= pd.Timestamp(start)) & (c["date"] <= pd.Timestamp(end))]
         print(f"{m}-min candidates: {len(cands[m])} over {cands[m]['date'].nunique()} days", flush=True)
     picks = {}

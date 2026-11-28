@@ -55,35 +55,51 @@ class Config:
 # Daily features: ATR, average volume, eligibility. All use PRIOR days only.
 # --------------------------------------------------------------------------
 def daily_features(daily: pd.DataFrame, cfg: Config) -> pd.DataFrame:
-    """daily: columns symbol, date, open, high, low, close, volume (raw prices).
+    """daily: symbol, date, open, high, low, close, volume (raw), optionally
+    with split-adjusted a_open ... a_volume.
 
-    Returns one row per (symbol, date) with atr and avg_volume computed from
-    the `lookback` days BEFORE `date`, so nothing known only after the open
-    leaks into the morning's decision. Today's open is allowed: it is known at
-    9:30, before the opening range finishes.
+    ATR and average volume use only the `lookback` days BEFORE `date`, so
+    nothing known only after the open leaks into the morning's decision.
+    Today's open is allowed: it is known at 9:30.
+
+    Splits: if adjusted columns are present, ATR/volume are computed on the
+    adjusted series (one consistent unit across the window) and converted
+    into the day's own raw units with that day's split factors:
+        px_factor  = raw close / adjusted close   (1 unless a split is later)
+        vol_factor = adjusted volume / raw volume
+    vol_factor is returned so opening-range volume can be put in the same
+    unit before computing relative volume.
     """
     d = daily.sort_values(["symbol", "date"]).copy()
+    adj = all(c in d for c in ("a_high", "a_low", "a_close", "a_volume"))
+    hi, lo, cl, vo = (("a_high", "a_low", "a_close", "a_volume") if adj
+                      else ("high", "low", "close", "volume"))
+    if adj:
+        d["px_factor"] = (d["close"] / d["a_close"]).where(d["a_close"] > 0)
+        d["vol_factor"] = (d["a_volume"] / d["volume"]).where(d["volume"] > 0)
+    else:
+        d["px_factor"] = 1.0
+        d["vol_factor"] = 1.0
     g = d.groupby("symbol", sort=False)
-    prev_close = g["close"].shift(1)
-    tr = pd.concat([d["high"] - d["low"],
-                    (d["high"] - prev_close).abs(),
-                    (d["low"] - prev_close).abs()], axis=1).max(axis=1)
-    d["tr"] = tr
+    prev_close = g[cl].shift(1)
+    d["tr"] = pd.concat([d[hi] - d[lo], (d[hi] - prev_close).abs(),
+                         (d[lo] - prev_close).abs()], axis=1).max(axis=1)
     lb = cfg.lookback
-    d["atr"] = d.groupby("symbol", sort=False)["tr"].transform(
-        lambda s: s.shift(1).rolling(lb, min_periods=lb).mean())
-    d["avg_volume"] = g["volume"].transform(
-        lambda s: s.shift(1).rolling(lb, min_periods=lb).mean())
+    gg = d.groupby("symbol", sort=False)
+    atr_adj = gg["tr"].transform(lambda s: s.shift(1).rolling(lb, min_periods=lb).mean())
+    vol_adj = gg[vo].transform(lambda s: s.shift(1).rolling(lb, min_periods=lb).mean())
+    d["atr"] = atr_adj * d["px_factor"]
+    d["avg_volume"] = vol_adj / d["vol_factor"]
     d["eligible"] = ((d["open"] > cfg.min_price)
                      & (d["avg_volume"] >= cfg.min_avg_volume)
-                     & (d["atr"] > cfg.min_atr))
-    return d[["symbol", "date", "open", "atr", "avg_volume", "eligible"]]
+                     & (d["atr"] > cfg.min_atr)).fillna(False)
+    return d[["symbol", "date", "open", "atr", "avg_volume", "eligible", "vol_factor"]]
 
 
 # --------------------------------------------------------------------------
 # Opening range + relative volume
 # --------------------------------------------------------------------------
-def opening_ranges(or_bars: pd.DataFrame, cfg: Config) -> pd.DataFrame:
+def opening_ranges(or_bars: pd.DataFrame, cfg: Config, factors: pd.DataFrame | None = None) -> pd.DataFrame:
     """or_bars: 5-minute bars from 9:30 ET with columns symbol, date, k
     (0 = 9:30-9:35, 1 = 9:35-9:40, 2 = 9:40-9:45), open, high, low, close,
     volume. Builds the cfg.or_minutes opening range from the first k bars.
@@ -97,6 +113,11 @@ def opening_ranges(or_bars: pd.DataFrame, cfg: Config) -> pd.DataFrame:
               or_low=("low", "min"), or_close=("close", "last"),
               or_volume=("volume", "sum")).reset_index()
     o = o.sort_values(["symbol", "date"])
+    if factors is not None:
+        # put every day's opening volume in the same (split-adjusted) unit
+        o = o.merge(factors, on=["symbol", "date"], how="left")
+        o["or_volume"] = o["or_volume"] * o["vol_factor"].fillna(1.0)
+        o = o.drop(columns="vol_factor")
     prior = o.groupby("symbol", sort=False)["or_volume"].transform(
         lambda s: s.shift(1).rolling(cfg.lookback, min_periods=cfg.min_history).mean())
     o["rel_vol"] = o["or_volume"] / prior
@@ -106,7 +127,8 @@ def opening_ranges(or_bars: pd.DataFrame, cfg: Config) -> pd.DataFrame:
 
 def select_candidates(feat: pd.DataFrame, ors: pd.DataFrame, cfg: Config) -> pd.DataFrame:
     """The day's trade list: eligible, rel. vol >= threshold, top N, non-doji."""
-    m = ors.merge(feat, on=["symbol", "date"], how="inner")
+    m = ors.merge(feat.drop(columns=["vol_factor"], errors="ignore"),
+                  on=["symbol", "date"], how="inner")
     m = m[m["eligible"] & (m["rel_vol"] >= cfg.min_rel_vol) & (m["direction"] != 0)]
     m = m.sort_values(["date", "rel_vol"], ascending=[True, False])
     m = m.groupby("date", sort=False).head(cfg.top_n)

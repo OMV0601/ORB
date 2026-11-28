@@ -179,3 +179,26 @@ def test_truly_stopped_ordering():
     # short mirror
     assert truly_stopped([100.6, 100.0, 100.6], -1, 100.0, 100.5) is True
     assert truly_stopped([99.0, 99.2], +1, 100.0, 99.5) is None
+
+
+def test_split_does_not_fake_volume_or_atr():
+    # 2:1 split on day 20: raw price halves, raw volume doubles. Adjusted
+    # series are flat. ATR and avg volume must come out in that day's units,
+    # with no fake spike, and relative volume must stay ~1.
+    days = pd.bdate_range("2020-01-01", periods=30)
+    rows = []
+    for i, d in enumerate(days):
+        k = 2.0 if i >= 20 else 1.0           # shares multiply by 2 after split
+        rows.append(dict(symbol="S", date=d, open=100 / k, high=101 / k, low=99 / k,
+                         close=100 / k, volume=2e6 * k,
+                         a_open=50, a_high=50.5, a_low=49.5, a_close=50, a_volume=4e6))
+    f = daily_features(pd.DataFrame(rows), CFG)
+    after = f[f["date"] == days[22]].iloc[0]
+    before = f[f["date"] == days[18]].iloc[0]
+    assert after["atr"] == pytest.approx(1.0)        # $1 range in post-split units
+    assert before["atr"] == pytest.approx(2.0)       # $2 range in pre-split units
+    assert after["avg_volume"] == pytest.approx(4e6) and before["avg_volume"] == pytest.approx(2e6)
+    orb_rows = [dict(symbol="S", date=d, k=0, open=1, high=1, low=1, close=1,
+                     volume=(20_000 if i >= 20 else 10_000)) for i, d in enumerate(days)]
+    o = opening_ranges(pd.DataFrame(orb_rows), CFG, f[["symbol", "date", "vol_factor"]])
+    assert o[o["date"] == days[21]]["rel_vol"].iloc[0] == pytest.approx(1.0)
