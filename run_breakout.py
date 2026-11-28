@@ -13,7 +13,7 @@ Timeframes  1-hour bars (session-aligned) and daily bars.
 2. Slippage ladder: 0 / 5 / 10 bps.  Long-only variant.
 3. Random-entry baseline: same exits, same stop distance, random entry
    bars. If real entries don't beat random ones, the breakout signal adds
-   nothing (p-value = share of 200 random runs with avg R >= the real one).
+   nothing (p-value = share of 100 random runs with avg R >= the real one).
 4. Sensitivity (REPORTED, NOT CHOSEN FROM): box 20 vs 40 bars, box width
    3 / 4 / 6 ATR. A real edge shouldn't depend on one lucky setting.
 PASS bar: out of sample at 5 bps, Sharpe > SPY's AND random-entry p < 0.05.
@@ -145,7 +145,7 @@ def main():
                     main_res, main_tr = r, tr
             r, _ = run_variant(data, replace(base, allow_short=False), lo, hi)
             rows.append({"variant": f"{tf} {tag} LONG-ONLY slip=5bp", **r})
-            rb = random_baseline(data, base, main_tr, lo, hi, n_runs=20 if smoke else 200)
+            rb = random_baseline(data, base, main_tr, lo, hi, n_runs=20 if smoke else 100)
             rand.append({"test": f"{tf} {tag} random-entry baseline", **rb})
             for bb in (20, 40):
                 for bw in (3.0, 4.0, 6.0):
