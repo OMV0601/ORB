@@ -1,3 +1,14 @@
+# Strategy research: ORB + the video breakout
+
+This repo tests two strategies. **Neither places orders.**
+
+| Strategy | Where | Status |
+|---|---|---|
+| ORB, opening range breakout on stocks in play | `orb/`, `run_orb.py` | **Failed**, see [RESULTS.md](RESULTS.md) |
+| Video breakout + momentum candle (YouTube) | `strat/`, `run_breakout.py` | see [strat/README.md](strat/README.md) |
+
+---
+
 # ORB — Opening Range Breakout on "Stocks in Play"
 
 A research project. **It places no orders.** It tests whether a published

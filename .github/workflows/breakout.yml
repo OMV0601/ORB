@@ -1,0 +1,40 @@
+name: breakout study
+
+# RESEARCH ONLY. Places no orders. The YouTube "consolidation breakout +
+# momentum candle" strategy (strat/), on 22 ETFs, hourly and daily bars.
+# Uses the same read-only Alpaca secrets as the ORB study.
+on:
+  workflow_dispatch:
+    inputs:
+      job:
+        type: choice
+        options: [smoke, full]
+        default: smoke
+
+permissions:
+  contents: read
+
+jobs:
+  study:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11", cache: pip }
+      - run: pip install -r requirements.txt
+      - run: python -m pytest -q
+      - name: Run study
+        env:
+          ALPACA_API_KEY_ID: ${{ secrets.ALPACA_API_KEY_ID }}
+          ALPACA_API_SECRET_KEY: ${{ secrets.ALPACA_API_SECRET_KEY }}
+          SMOKE: ${{ inputs.job == 'smoke' && '1' || '' }}
+        run: |
+          set -o pipefail
+          mkdir -p results/breakout
+          python run_breakout.py | tee results/breakout/log.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: breakout-results-${{ inputs.job }}
+          path: results/breakout/
