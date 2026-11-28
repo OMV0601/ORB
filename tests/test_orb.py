@@ -202,3 +202,22 @@ def test_split_does_not_fake_volume_or_atr():
                      volume=(20_000 if i >= 20 else 10_000)) for i, d in enumerate(days)]
     o = opening_ranges(pd.DataFrame(orb_rows), CFG, f[["symbol", "date", "vol_factor"]])
     assert o[o["date"] == days[21]]["rel_vol"].iloc[0] == pytest.approx(1.0)
+
+
+def test_tick_rule_uses_tick_data_and_falls_back_to_worst():
+    b = bars([(99.9, 100.3, 99.3, 100.2), (100.2, 101, 100.1, 101)])   # minute 5
+    cfg = Config(entry_bar="tick")
+    # ticks say the dip came BEFORE the breakout: extreme after cross 100.0 > stop 99.5
+    ok = simulate_trade(b, +1, 100.0, 5.0, cfg, tick=(5, 100.0, 100.0))
+    assert ok.reason == "eod"
+    # ticks say it fell to 99.4 after the breakout: stopped
+    st = simulate_trade(b, +1, 100.0, 5.0, cfg, tick=(5, 100.0, 99.4))
+    assert st.reason == "stop"
+    # no tick record: worst case
+    assert simulate_trade(b, +1, 100.0, 5.0, cfg, tick=None).reason == "stop"
+
+
+def test_entry_info():
+    from orb.ticks import entry_info
+    assert entry_info([99.0, 100.1, 99.8, 100.5], +1, 100.0) == (100.1, 99.8)
+    assert entry_info([101, 99.9, 100.4], -1, 100.0) == (99.9, 100.4)

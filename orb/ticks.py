@@ -43,6 +43,49 @@ def truly_stopped(prices: list[float], direction: int, level: float, stop: float
     return None
 
 
+def entry_info(prices, direction, level):
+    """(first trade price through the level, most adverse price after it)."""
+    for k, p in enumerate(prices):
+        if (direction > 0 and p >= level) or (direction < 0 and p <= level):
+            after = prices[k:]
+            return p, (min(after) if direction > 0 else max(after))
+    return None
+
+
+def resolve_all(trades: pd.DataFrame, cache, tag: str) -> dict:
+    """Tick-resolve every ambiguous entry minute. trades: simulate_candidates
+    output under entry_bar='worst' at the HIGHEST slippage (its stops sit
+    closest to the entry, so its ambiguous set contains every other one's).
+    Saved per month under cache/ticks_<tag>/ so a timed-out job resumes.
+    Returns {(symbol, date): (entry_minute, first_px, extreme_after)}."""
+    from pathlib import Path
+    d = Path(cache) / f"ticks_{tag}"
+    d.mkdir(parents=True, exist_ok=True)
+    amb = trades[trades["ambiguous"]].copy()
+    amb["mo"] = pd.to_datetime(amb["date"]).dt.strftime("%Y-%m")
+    for mo, g in amb.groupby("mo"):
+        f = d / f"{mo}.parquet"
+        if f.exists():
+            continue
+        rows = []
+        for r in g.itertuples(index=False):
+            try:
+                info = entry_info(minute_trades(r.symbol, r.date, int(r.entry_minute)),
+                                  int(r.direction), float(r.level))
+            except Exception as e:
+                print(f"    ticks failed {r.symbol} {r.date}: {e}", flush=True)
+                info = None
+            if info:
+                rows.append(dict(symbol=r.symbol, date=r.date, minute=int(r.entry_minute),
+                                 first_px=info[0], extreme=info[1]))
+        pd.DataFrame(rows, columns=["symbol", "date", "minute", "first_px", "extreme"]).to_parquet(f)
+        print(f"  ticks {tag}: {mo} ({len(g)} minutes)", flush=True)
+    parts = [pd.read_parquet(p) for p in sorted(d.glob("*.parquet"))]
+    allr = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
+    return {(r.symbol, pd.Timestamp(r.date)): (int(r.minute), float(r.first_px), float(r.extreme))
+            for r in allr.itertuples(index=False)}
+
+
 def calibrate(trades: pd.DataFrame, n: int, seed: int = 0) -> dict:
     """trades: simulate_candidates output under entry_bar='worst'. Samples
     trades stopped ON their entry minute because the minute merely touched

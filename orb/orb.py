@@ -42,7 +42,9 @@ class Config:
     # price broke the level, i.e. before we were even in the trade.
     #   "worst": stopped if the entry minute's range touches the stop at all
     #   "close": stopped on the entry minute only if it CLOSES beyond the stop
-    # The truth is in between; ticks.py measures where on a sample.
+    #   "tick":  look it up in tick data (ticks.py); falls back to "worst"
+    #            when no tick record exists, so missing data can't flatter it
+    # The truth is in between; ticks.py measures where.
     entry_bar: str = "worst"
     commission_per_share: float = 0.0   # Alpaca: 0. Paper assumed IBKR 0.0035
     # US regulatory fees on sells (SEC section 31 + FINRA TAF). Tiny, but real.
@@ -159,7 +161,7 @@ class Trade:
 
 
 def simulate_trade(bars: pd.DataFrame, direction: int, level: float, atr: float,
-                   cfg: Config, symbol="", date=None) -> Trade:
+                   cfg: Config, symbol="", date=None, tick=None) -> Trade:
     """bars: this symbol's 1-minute bars for the day AFTER the opening range,
     in time order, columns open/high/low/close and `minute` (minutes after
     9:30). Fills are pessimistic:
@@ -199,7 +201,17 @@ def simulate_trade(bars: pd.DataFrame, direction: int, level: float, atr: float,
     touched = (lo[i] <= stop) if direction > 0 else (h[i] >= stop)
     closed_past = (c[i] <= stop) if direction > 0 else (c[i] >= stop)
     t.ambiguous = bool(touched)
-    if (cfg.entry_bar == "worst" and touched) or (cfg.entry_bar == "close" and closed_past):
+    if cfg.entry_bar == "tick":
+        # tick = (entry_minute, first price through the level, extreme after it)
+        if touched and (tick is None or tick[0] != int(mins[i])):
+            stopped = True                                   # unknown -> worst case
+        elif touched:
+            stopped = (tick[2] <= stop) if direction > 0 else (tick[2] >= stop)
+        else:
+            stopped = False
+    else:
+        stopped = (cfg.entry_bar == "worst" and touched) or (cfg.entry_bar == "close" and closed_past)
+    if stopped:
         t.exit = stop * (1 - slip * direction)
         t.reason, t.exit_minute = "stop", int(mins[i])
         return t
@@ -236,7 +248,7 @@ def _fees(shares: int, exit_px: float, entry_px: float, direction: int, cfg: Con
     return comm + sec + taf
 
 
-def simulate_candidates(cands: pd.DataFrame, minute_bars, cfg: Config) -> pd.DataFrame:
+def simulate_candidates(cands: pd.DataFrame, minute_bars, cfg: Config, tick_info=None) -> pd.DataFrame:
     """Outcome of every candidate trade, before any sizing.
 
     Trade outcomes don't depend on account size, so they are computed once
@@ -258,7 +270,8 @@ def simulate_candidates(cands: pd.DataFrame, minute_bars, cfg: Config) -> pd.Dat
         after = bars[bars["minute"] >= cfg.or_minutes]
         level = r.or_high if r.direction > 0 else r.or_low
         t = simulate_trade(after, int(r.direction), float(level), float(r.atr),
-                           cfg, r.symbol, r.date)
+                           cfg, r.symbol, r.date,
+                           tick=(tick_info or {}).get((r.symbol, r.date)))
         if t.reason == "no_trigger":
             continue
         rows.append(dict(date=r.date, symbol=r.symbol, direction=t.direction,

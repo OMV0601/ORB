@@ -117,6 +117,22 @@ def main():
                     trades.setdefault((m, s, rule), []).append(t)
     trades = {k: pd.concat(v, ignore_index=True) if v else pd.DataFrame() for k, v in trades.items()}
 
+    # ---- 4b. exact entry minutes from ticks (ORB_TICKS=1; 5-minute range only)
+    use_ticks = os.environ.get("ORB_TICKS") == "1"
+    if use_ticks:
+        info = ticks.resolve_all(trades[(5, max(SLIPS_5), "worst")], cache, "5m")
+        print(f"tick-resolved entry minutes: {len(info)}", flush=True)
+        for mo in months:
+            mb = fetch.load_month(cache, mo)
+            cm = cands[5][cands[5]["date"].dt.strftime("%Y-%m") == mo]
+            for s in SLIPS_5:
+                t = simulate_candidates(cm, mb, replace(base, or_minutes=5, slippage_bps=s,
+                                                        entry_bar="tick"), info)
+                trades.setdefault((5, s, "tick"), []).append(t)
+        for s in SLIPS_5:
+            v = trades[(5, s, "tick")]
+            trades[(5, s, "tick")] = pd.concat(v, ignore_index=True) if v else pd.DataFrame()
+
     # ---- 5. variants
     def run(name, m, s, lo, hi, rule, **kw):
         cfg = replace(base, or_minutes=m, slippage_bps=s, entry_bar=rule,
@@ -135,15 +151,17 @@ def main():
         windows = [("SMOKE", start.isoformat(), end.isoformat())]
     rows = []
     lo0, hi0 = windows[0][1], windows[0][2]
-    for rule in RULES:
+    rules5 = RULES + (["tick"] if use_ticks else [])
+    for rule in rules5:
         rows.append(run("1_reproduce_paper (5m L/S 4x, IBKR comm, 0 slip)", 5, 0, lo0, hi0, rule,
                         commission_per_share=0.0035)[0])
     for tag, lo, hi in windows:
-        for rule in RULES:
+        for rule in rules5:
             for s in SLIPS_5:
                 rows.append(run(f"{tag} 5m L/S 4x slip={s}bp", 5, s, lo, hi, rule)[0])
-            for s in SLIPS_15:
-                rows.append(run(f"{tag} 15m L/S 4x slip={s}bp", 15, s, lo, hi, rule)[0])
+            if rule != "tick":
+                for s in SLIPS_15:
+                    rows.append(run(f"{tag} 15m L/S 4x slip={s}bp", 15, s, lo, hi, rule)[0])
             rows.append(run(f"{tag} 5m LONG-ONLY 4x slip=5bp", 5, 5, lo, hi, rule, allow_short=False)[0])
             rows.append(run(f"{tag} 5m L/S NO-LEVERAGE slip=5bp", 5, 5, lo, hi, rule, max_leverage=1.0)[0])
             rows.append(run(f"{tag} 5m LONG-ONLY NO-LEVERAGE slip=5bp", 5, 5, lo, hi, rule,
@@ -166,7 +184,7 @@ def main():
 
     # ---- 6. short side during rebounds
     rebound = []
-    t5 = trades[(5, 5, "close")]
+    t5 = trades[(5, 5, "tick" if use_ticks else "close")]
     if not t5.empty:
         sh = t5[t5["direction"] < 0]
         r_mult = (sh["exit"] - sh["entry"]) * sh["direction"] / sh["risk_ps"]
@@ -194,7 +212,7 @@ def main():
           + "truly_stopped_share = of the trades [worst] stops on the entry minute, the share "
           + "the ticks confirm really were stopped. Near 1 -> trust [worst]; near 0 -> trust [close].\n\n"
           + pd.DataFrame(calib).to_markdown(index=False)
-          + "\n\n## Shorts in rebounds (5bp, [close])\n\n"
+          + f"\n\n## Shorts in rebounds (5bp, [{'tick' if use_ticks else 'close'}])\n\n"
           + pd.DataFrame(rebound).to_markdown(index=False) + "\n")
     (out / "summary.md").write_text(md)
     df.to_json(out / "summary.json", orient="records", indent=1)

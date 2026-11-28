@@ -11,15 +11,19 @@ on:
   workflow_dispatch:
     inputs:
       job:
-        description: "probe | smoke | full"
+        description: "probe | smoke | full | ticks (full + exact tick-resolved entries; run after full)"
         type: choice
-        options: [probe, smoke, full]
+        options: [probe, smoke, full, ticks]
         default: smoke
       feed:
         description: "Alpaca feed: sip (all exchanges) or iex (one exchange, free)"
         type: choice
         options: [sip, iex]
         default: sip
+      with_ticks:
+        description: "Also tick-resolve entry minutes (use with smoke to test it)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -68,14 +72,15 @@ jobs:
       - uses: actions/cache/restore@v4
         with:
           path: data/orb
-          key: orb-data-${{ inputs.job }}-${{ inputs.feed }}-${{ github.run_id }}
-          restore-keys: orb-data-${{ inputs.job }}-${{ inputs.feed }}-
+          key: orb-data-${{ inputs.job == 'smoke' && 'smoke' || 'full' }}-${{ inputs.feed }}-${{ github.run_id }}
+          restore-keys: orb-data-${{ inputs.job == 'smoke' && 'smoke' || 'full' }}-${{ inputs.feed }}-
       - name: Run study
         env:
           ALPACA_API_KEY_ID: ${{ secrets.ALPACA_API_KEY_ID }}
           ALPACA_API_SECRET_KEY: ${{ secrets.ALPACA_API_SECRET_KEY }}
           ORB_SMOKE: ${{ inputs.job == 'smoke' && '1' || '' }}
           ORB_FEED: ${{ inputs.feed }}
+          ORB_TICKS: ${{ (inputs.job == 'ticks' || inputs.with_ticks) && '1' || '' }}
         run: |
           set -o pipefail
           mkdir -p results
@@ -84,7 +89,7 @@ jobs:
         if: always()
         with:
           path: data/orb
-          key: orb-data-${{ inputs.job }}-${{ inputs.feed }}-${{ github.run_id }}
+          key: orb-data-${{ inputs.job == 'smoke' && 'smoke' || 'full' }}-${{ inputs.feed }}-${{ github.run_id }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
