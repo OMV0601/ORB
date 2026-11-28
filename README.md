@@ -5,7 +5,7 @@ This repo tests two strategies. **Neither places orders.**
 | Strategy | Where | Status |
 |---|---|---|
 | ORB, opening range breakout on stocks in play | `orb/`, `run_orb.py` | **Failed**, see [RESULTS.md](RESULTS.md) |
-| Video breakout + momentum candle (YouTube) | `strat/`, `run_breakout.py` | see [strat/README.md](strat/README.md) |
+| Video breakout + momentum candle (YouTube) | `strat/`, `run_breakout.py` | **Failed**, see [strat/RESULTS.md](strat/RESULTS.md) |
 
 ---
 
