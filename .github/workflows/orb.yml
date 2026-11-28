@@ -1,0 +1,93 @@
+name: orb study
+
+# RESEARCH ONLY. Places no orders. Reads Alpaca market data and prints the
+# results; uploads the trade tables as an artifact.
+#
+#   tests  -- every push: offline unit + pipeline tests (no keys needed)
+#   probe  -- manual: which Alpaca data feeds do these keys get?
+#   study  -- manual: smoke (2 months) or full (2016 -> last full month)
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      job:
+        description: "probe | smoke | full"
+        type: choice
+        options: [probe, smoke, full]
+        default: smoke
+      feed:
+        description: "Alpaca feed: sip (all exchanges) or iex (one exchange, free)"
+        type: choice
+        options: [sip, iex]
+        default: sip
+
+permissions:
+  contents: read
+
+concurrency:
+  group: orb-${{ github.event_name }}-${{ inputs.job }}
+  cancel-in-progress: false
+
+jobs:
+  tests:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11", cache: pip }
+      - run: pip install -r requirements.txt
+      - run: python -m pytest -q
+
+  probe:
+    if: github.event_name == 'workflow_dispatch' && inputs.job == 'probe'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - env:
+          ALPACA_API_KEY_ID: ${{ secrets.ALPACA_API_KEY_ID }}
+          ALPACA_API_SECRET_KEY: ${{ secrets.ALPACA_API_SECRET_KEY }}
+        run: python orb/probe_feed.py
+
+  study:
+    if: github.event_name == 'workflow_dispatch' && inputs.job != 'probe'
+    runs-on: ubuntu-latest
+    # The fetch dominates (~20k requests at the free plan's 200/min).
+    # Data is cached between runs, so a timed-out run resumes, not restarts.
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11", cache: pip }
+      - run: pip install -r requirements.txt
+      - run: python -m pytest -q
+      - uses: actions/cache/restore@v4
+        with:
+          path: data/orb
+          key: orb-data-${{ inputs.job }}-${{ inputs.feed }}-${{ github.run_id }}
+          restore-keys: orb-data-${{ inputs.job }}-${{ inputs.feed }}-
+      - name: Run study
+        env:
+          ALPACA_API_KEY_ID: ${{ secrets.ALPACA_API_KEY_ID }}
+          ALPACA_API_SECRET_KEY: ${{ secrets.ALPACA_API_SECRET_KEY }}
+          ORB_SMOKE: ${{ inputs.job == 'smoke' && '1' || '' }}
+          ORB_FEED: ${{ inputs.feed }}
+        run: |
+          set -o pipefail
+          mkdir -p results
+          python run_orb.py | tee results/log.txt
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: data/orb
+          key: orb-data-${{ inputs.job }}-${{ inputs.feed }}-${{ github.run_id }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: orb-results-${{ inputs.job }}
+          path: results/
+          if-no-files-found: warn
